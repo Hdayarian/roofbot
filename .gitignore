@@ -11,6 +11,7 @@ build/
 .env
 *.key
 *.pem
+password.txt
 
 # Data
 client_states/
@@ -26,3 +27,4 @@ logs/
 # OS
 .DS_Store
 Thumbs.db
+.env
