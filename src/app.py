@@ -1,7 +1,6 @@
 """
-RoofBot Flask Application
-Main entry point for the AI-powered intake system.
-Receives messages from Twilio, processes them with Claude, and sends replies.
+RoofBot Flask Application - Phase 2
+Handles both text intake AND photo analysis.
 """
 
 import os
@@ -9,9 +8,14 @@ from flask import Flask, request
 from twilio.rest import Client
 from dotenv import load_dotenv
 
-# Import local modules
 from src.utils.logging import setup_logging, get_logger
-from src.handlers.claude_handler import get_next_question, get_welcome_message, extract_data_from_message
+from src.handlers.claude_handler import get_next_question, get_welcome_message
+from src.handlers.photo_handler import (
+    download_photo,
+    get_media_type,
+    analyze_roof_photo,
+    format_photo_analysis
+)
 from src.utils.state_manager import (
     load_conversation, 
     save_conversation, 
@@ -23,48 +27,58 @@ from src.utils.state_manager import (
     get_client_summary
 )
 
-# Setup logging FIRST
 setup_logging()
 logger = get_logger(__name__)
 
-# Load environment variables
 load_dotenv()
-logger.info("Loading environment variables...")
-
-# Initialize Flask app
 app = Flask(__name__)
-logger.info("Flask app initialized")
 
-# Twilio credentials
 TWILIO_ACCOUNT_SID = os.getenv('TWILIO_ACCOUNT_SID')
 TWILIO_AUTH_TOKEN = os.getenv('TWILIO_AUTH_TOKEN')
 TWILIO_PHONE_NUMBER = os.getenv('TWILIO_PHONE_NUMBER')
 
 if not all([TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_PHONE_NUMBER]):
-    logger.error("Missing Twilio credentials in .env file")
+    logger.error("Missing Twilio credentials")
     raise ValueError("Twilio credentials not configured")
 
-# Initialize Twilio client
 twilio_client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
-logger.info(f"Twilio initialized with phone: {TWILIO_PHONE_NUMBER}")
+logger.info(f"RoofBot Phase 2 initialized with {TWILIO_PHONE_NUMBER}")
+
+
+def is_intake_complete(collected_data: dict) -> bool:
+    """Check if all required fields are collected."""
+    required = ['name', 'address', 'issue', 'urgency', 'visit_time']
+    return all(collected_data.get(field) for field in required)
+
+
+def get_completion_message(collected_data: dict) -> str:
+    """Generate the completion message."""
+    return (
+        f"Perfect! Here's what we have:\n"
+        f"Name: {collected_data.get('name')}\n"
+        f"Address: {collected_data.get('address')}\n"
+        f"Issue: {collected_data.get('issue')}\n"
+        f"Urgency: {collected_data.get('urgency')}\n"
+        f"Preferred visit: {collected_data.get('visit_time')}\n\n"
+        f"A team member will call you shortly to confirm. Thanks!"
+    )
 
 
 @app.route('/webhook', methods=['POST'])
 def handle_webhook():
     """
-    Main webhook handler with explicit state tracking.
+    Main webhook handler - handles both text and photo messages.
     """
     
     sender = request.form.get('From')
     message_body = request.form.get('Body', '').strip()
     num_media = int(request.form.get('NumMedia', 0))
-    channel = detect_channel(request)
+    channel = 'whatsapp' if request.form.get('WaId') else 'sms'
     
-    logger.info(f"[{channel.upper()}] Message from {sender}")
-    logger.debug(f"Message: {message_body}")
+    logger.info(f"[{channel.upper()}] {sender}: text={bool(message_body)}, photos={num_media}")
     
     try:
-        # Load conversation history and collected data
+        # Load state
         conversation_history = get_conversation_history(sender)
         collected_data = {
             'name': None,
@@ -74,7 +88,6 @@ def handle_webhook():
             'visit_time': None
         }
         
-        # Try to load existing collected data
         try:
             existing = get_collected_data(sender)
             collected_data.update(existing)
@@ -85,45 +98,88 @@ def handle_webhook():
         if len(conversation_history) == 0:
             logger.info(f"New client: {sender}")
             welcome = get_welcome_message()
-            conversation_history.append({
-                'role': 'assistant',
-                'content': welcome
-            })
+            conversation_history.append({'role': 'assistant', 'content': welcome})
             update_conversation_history(sender, conversation_history)
             send_reply(sender, welcome, channel)
             return 'ok', 200
         
-        # Process the message
+        # === HANDLE PHOTOS ===
+        if num_media > 0:
+            logger.info(f"Received {num_media} photo(s) from {sender}")
+            
+            for i in range(num_media):
+                media_url = request.form.get(f'MediaUrl{i}')
+                content_type = request.form.get(f'MediaContentType{i}', 'image/jpeg')
+                
+                logger.debug(f"Processing photo {i+1}/{num_media}: {content_type}")
+                
+                try:
+                    # Download the photo
+                    image_data = download_photo(media_url)
+                    media_type = get_media_type(content_type)
+                    
+                    # Analyze with Claude vision
+                    analysis_result = analyze_roof_photo(image_data, media_type)
+                    
+                    if analysis_result['success']:
+                        # Format and send analysis
+                        response = format_photo_analysis(analysis_result)
+                        logger.info(f"Formatted response length: {len(response)} chars")
+                        logger.info(f"FULL RESPONSE:\n{response}")  # ADD THIS LINE
+                        logger.debug(f"Response preview: {response[:200]}")  # Log first 200 chars
+                        
+                        if response and len(response) > 0:
+                            send_reply(sender, response, channel)
+                        else:
+                            logger.error(f"Empty response from photo analysis!")
+                            error_msg = "Analysis failed - empty response"
+                            send_reply(sender, error_msg, channel)
+                        
+                        # Log the analysis
+                        logger.info(f"✓ Analyzed photo {i+1} for {sender}")
+                        logger.debug(f"Issues found: {analysis_result['visible_issues']}")
+                    else:
+                        # Analysis failed
+                        error_msg = "Sorry, I couldn't analyze that photo. Try another one."
+                        send_reply(sender, error_msg, channel)
+                        logger.error(f"Photo analysis failed: {analysis_result.get('error')}")
+                
+                except Exception as e:
+                    logger.error(f"Photo {i+1} error: {str(e)}", exc_info=True)
+                    send_reply(sender, "Error processing photo. Please try again.", channel)
+            
+            return 'ok', 200
+        
+        # === HANDLE TEXT ===
         if message_body:
-            logger.debug(f"Processing message from {sender}")
+            logger.debug(f"Processing text from {sender}")
+            
+            # Check if intake is already complete
+            if is_intake_complete(collected_data):
+                logger.info(f"Intake complete for {sender}, acknowledging")
+                ack = "Thanks! We'll be in touch soon. Feel free to send photos of any roof issues."
+                send_reply(sender, ack, channel)
+                return 'ok', 200
+            
+            # Extract data from message
+            if not collected_data['name']:
+                collected_data['name'] = message_body
+            elif not collected_data['address']:
+                collected_data['address'] = message_body
+            elif not collected_data['issue']:
+                collected_data['issue'] = message_body
+            elif not collected_data['urgency']:
+                collected_data['urgency'] = message_body
+            elif not collected_data['visit_time']:
+                collected_data['visit_time'] = message_body
+            
+            logger.debug(f"Collected: {collected_data}")
             
             try:
-                # Try to extract data from the message
-                if not collected_data['name'] and message_body:
-                    collected_data['name'] = message_body.strip()
-                elif not collected_data['address'] and message_body:
-                    collected_data['address'] = message_body.strip()
-                elif not collected_data['issue'] and message_body:
-                    collected_data['issue'] = message_body.strip()
-                elif not collected_data['urgency']:
-                    urgency = extract_data_from_message(message_body, 'urgency')
-                    if urgency:
-                        collected_data['urgency'] = urgency
-                    else:
-                        collected_data['urgency'] = message_body.strip()
-                elif not collected_data['visit_time'] and message_body:
-                    collected_data['visit_time'] = message_body.strip()
+                # Get next question from Claude
+                response = get_next_question(conversation_history, message_body, collected_data)
                 
-                logger.debug(f"Collected data so far: {collected_data}")
-                
-                # Call Claude with current collected data
-                response = get_next_question(
-                    conversation_history,
-                    message_body,
-                    collected_data
-                )
-                
-                # Update history and collected data
+                # Update conversation
                 updated_history = get_conversation_history(sender)
                 update_conversation_history(sender, updated_history)
                 
@@ -132,13 +188,17 @@ def handle_webhook():
                     if value:
                         update_collected_data(sender, key, value)
                 
-                # Send response
+                # Check if intake is now complete
+                if is_intake_complete(collected_data):
+                    logger.info(f"Intake complete for {sender}")
+                    response = get_completion_message(collected_data)
+                
                 send_reply(sender, response, channel)
                 logger.info(f"Sent response to {sender}")
                 
             except Exception as e:
                 logger.error(f"Claude error for {sender}: {str(e)}", exc_info=True)
-                error_msg = "Sorry, I hit a snag. Can you try that again?"
+                error_msg = "Sorry, I hit a snag. Can you try again?"
                 send_reply(sender, error_msg, channel)
         
         return 'ok', 200
@@ -146,14 +206,6 @@ def handle_webhook():
     except Exception as e:
         logger.error(f"Webhook error from {sender}: {str(e)}", exc_info=True)
         return 'error', 500
-
-
-def detect_channel(req) -> str:
-    """Detect channel (WhatsApp or SMS)."""
-    if req.form.get('WaId'):
-        return 'whatsapp'
-    else:
-        return 'sms'
 
 
 def send_reply(phone: str, message: str, channel: str):
@@ -164,26 +216,23 @@ def send_reply(phone: str, message: str, channel: str):
             from_=TWILIO_PHONE_NUMBER,
             to=phone
         )
-        logger.info(f"✓ Sent to {phone} via {channel}")
+        logger.info(f"✓ Sent to {phone}")
     except Exception as e:
-        logger.error(f"Failed to send to {phone}: {str(e)}", exc_info=True)
+        logger.error(f"Failed to send: {e}", exc_info=True)
 
 
 @app.route('/health', methods=['GET'])
 def health_check():
     """Health check endpoint."""
-    logger.debug("Health check requested")
-    return {'status': 'ok', 'message': 'RoofBot is running'}, 200
+    return {'status': 'ok', 'phase': 'Phase 2 - Photo Analysis'}, 200
 
 
 @app.route('/intake/<phone>', methods=['GET'])
 def view_intake(phone: str):
-    """View a client's intake."""
+    """View client intake."""
     try:
-        summary = get_client_summary(phone)
-        return summary, 200
+        return get_client_summary(phone), 200
     except Exception as e:
-        logger.error(f"Error viewing intake: {str(e)}")
         return {'error': str(e)}, 500
 
 
@@ -192,10 +241,8 @@ def list_intakes():
     """List all active intakes."""
     try:
         clients = get_all_clients()
-        summaries = [get_client_summary(phone) for phone in clients]
-        return {'count': len(clients), 'clients': summaries}, 200
+        return {'count': len(clients), 'clients': [get_client_summary(p) for p in clients]}, 200
     except Exception as e:
-        logger.error(f"Error listing intakes: {str(e)}")
         return {'error': str(e)}, 500
 
 
@@ -213,12 +260,10 @@ def server_error(error):
 
 if __name__ == '__main__':
     logger.info("="*60)
-    logger.info("Starting RoofBot Flask Server")
+    logger.info("Starting RoofBot Phase 2")
+    logger.info("Text intake + Photo analysis enabled")
     logger.info("="*60)
-    logger.info(f"Environment: {os.getenv('FLASK_ENV', 'development')}")
-    logger.info(f"Debug mode: {os.getenv('DEBUG', 'False')}")
-    logger.info(f"Twilio phone: {TWILIO_PHONE_NUMBER}")
-    logger.info("Listening for incoming messages...")
+    logger.info(f"Twilio: {TWILIO_PHONE_NUMBER}")
     logger.info("="*60)
     
     debug_mode = os.getenv('DEBUG') == 'True'
