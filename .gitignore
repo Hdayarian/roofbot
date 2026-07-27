@@ -11,7 +11,7 @@ build/
 .env
 *.key
 *.pem
-password.txt
+roofbot-stt-cea558206e80.json
 
 # Data
 client_states/

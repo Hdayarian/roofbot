@@ -1,11 +1,12 @@
 """
-RoofBot Flask Application - Phase 2
-Handles both text intake AND photo analysis.
+RoofBot Flask Application - Phase 3.1
+Text intake + Photo analysis + Voice IVR system.
 """
 
 import os
 from flask import Flask, request
 from twilio.rest import Client
+from twilio.twiml.voice_response import VoiceResponse
 from dotenv import load_dotenv
 
 from src.utils.logging import setup_logging, get_logger
@@ -16,10 +17,16 @@ from src.handlers.photo_handler import (
     analyze_roof_photo,
     format_photo_analysis
 )
+from src.handlers.voice_handler import (
+    get_ivr_greeting,
+    get_voice_greeting,
+    get_voice_response,
+    extract_voice_data
+)
 from src.utils.state_manager import (
-    load_conversation, 
-    save_conversation, 
-    get_conversation_history, 
+    load_conversation,
+    save_conversation,
+    get_conversation_history,
     update_conversation_history,
     get_collected_data,
     update_collected_data,
@@ -42,7 +49,7 @@ if not all([TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_PHONE_NUMBER]):
     raise ValueError("Twilio credentials not configured")
 
 twilio_client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
-logger.info(f"RoofBot Phase 2 initialized with {TWILIO_PHONE_NUMBER}")
+logger.info(f"RoofBot Phase 3 initialized with {TWILIO_PHONE_NUMBER}")
 
 
 def is_intake_complete(collected_data: dict) -> bool:
@@ -64,10 +71,253 @@ def get_completion_message(collected_data: dict) -> str:
     )
 
 
+# ============================================================
+# VOICE / IVR ROUTES
+# ============================================================
+
+@app.route('/voice', methods=['POST'])
+def handle_incoming_call():
+    """
+    Handle incoming voice call with IVR menu.
+    """
+    
+    caller = request.form.get('From')
+    call_sid = request.form.get('CallSid')
+    
+    logger.info(f"[VOICE] Incoming call from {caller} (SID: {call_sid})")
+    
+    try:
+        # Create TwiML response with IVR menu
+        response = VoiceResponse()
+        
+        # Initial greeting
+        response.say(get_ivr_greeting(), voice='alice')
+        
+        # Gather DTMF input (menu)
+        gather = response.gather(
+            num_digits=1,
+            action='/voice-menu',
+            method='POST',
+            timeout=5
+        )
+        
+        return str(response)
+    
+    except Exception as e:
+        logger.error(f"Voice call error: {e}", exc_info=True)
+        response = VoiceResponse()
+        response.say("Sorry, something went wrong. Please try again later.")
+        return str(response)
+
+
+@app.route('/voice-menu', methods=['POST'])
+def handle_voice_menu():
+    """
+    Handle IVR menu selection (1 = agent, 2 = voicemail).
+    """
+    
+    caller = request.form.get('From')
+    digits = request.form.get('Digits')
+    
+    logger.info(f"[VOICE] Menu selection from {caller}: {digits}")
+    
+    response = VoiceResponse()
+    
+    try:
+        if digits == '1':
+            # Voice agent intake
+            logger.info(f"Routing {caller} to voice agent")
+            response.say(get_voice_greeting(), voice='alice')
+            response.redirect('/voice-intake')
+        
+        elif digits == '2':
+            # Voicemail
+            logger.info(f"Recording voicemail from {caller}")
+            response.say("Please leave a message after the beep. We'll get back to you soon.", voice='alice')
+            response.record(
+                action='/voice-voicemail',
+                method='POST',
+                max_length=60
+            )
+        
+        else:
+            # Invalid input
+            response.say("Invalid selection. Please try again.")
+            response.redirect('/voice')
+        
+        return str(response)
+    
+    except Exception as e:
+        logger.error(f"Menu error: {e}", exc_info=True)
+        response = VoiceResponse()
+        response.say("Sorry, something went wrong.")
+        return str(response)
+
+
+@app.route('/voice-intake', methods=['POST'])
+def handle_voice_intake():
+    """
+    Handle voice-based intake conversation.
+    This is a simplified version - real implementation would use Media Streams.
+    """
+    
+    caller = request.form.get('From')
+    logger.info(f"[VOICE] Starting voice intake with {caller}")
+    
+    response = VoiceResponse()
+    
+    # For Phase 3.1, we'll use gather + say for basic voice flow
+    # Real implementation would use WebSocket Media Streams for true real-time
+    
+    try:
+        # Load conversation history
+        conversation_history = get_conversation_history(caller)
+        collected_data = {
+            'name': None,
+            'address': None,
+            'issue': None,
+            'urgency': None,
+            'visit_time': None
+        }
+        
+        try:
+            existing = get_collected_data(caller)
+            collected_data.update(existing)
+        except:
+            pass
+        
+        # If intake complete, thank them
+        if is_intake_complete(collected_data):
+            response.say("Thank you for providing that information. A specialist will call you soon.", voice='alice')
+            response.hangup()
+            return str(response)
+        
+        # Get next question from Claude
+        next_question = get_voice_response(conversation_history, "", collected_data)
+        
+        # Speak the question and gather response
+        response.say(next_question, voice='alice')
+        response.gather(
+            num_digits=1 if "press" in next_question.lower() else None,
+            action='/voice-response',
+            method='POST',
+            timeout=10,
+            speech_timeout='auto',
+            speech_model='numbers_and_commands'
+        )
+        
+        return str(response)
+    
+    except Exception as e:
+        logger.error(f"Voice intake error: {e}", exc_info=True)
+        response.say("Sorry, I couldn't process that. Please try again.")
+        return str(response)
+
+
+@app.route('/voice-response', methods=['POST'])
+def handle_voice_response():
+    """
+    Handle user's voice response during intake.
+    """
+    
+    caller = request.form.get('From')
+    speech_result = request.form.get('SpeechResult')
+    
+    logger.info(f"[VOICE] Response from {caller}: {speech_result}")
+    
+    response = VoiceResponse()
+    
+    try:
+        # Load state
+        conversation_history = get_conversation_history(caller)
+        collected_data = {
+            'name': None,
+            'address': None,
+            'issue': None,
+            'urgency': None,
+            'visit_time': None
+        }
+        
+        try:
+            existing = get_collected_data(caller)
+            collected_data.update(existing)
+        except:
+            pass
+        
+        # Extract data
+        if not collected_data['name']:
+            collected_data['name'] = speech_result
+        elif not collected_data['address']:
+            collected_data['address'] = speech_result
+        elif not collected_data['issue']:
+            collected_data['issue'] = speech_result
+        elif not collected_data['urgency']:
+            collected_data['urgency'] = extract_voice_data(speech_result, 'urgency')
+        elif not collected_data['visit_time']:
+            collected_data['visit_time'] = speech_result
+        
+        # Save collected data
+        for key, value in collected_data.items():
+            if value:
+                update_collected_data(caller, key, value)
+        
+        # Get next question
+        next_question = get_voice_response(conversation_history, speech_result, collected_data)
+        
+        # If intake complete
+        if is_intake_complete(collected_data):
+            response.say("Perfect! We have all the information we need. A specialist will call you within the next hour.", voice='alice')
+            response.hangup()
+            return str(response)
+        
+        # Continue conversation
+        response.say(next_question, voice='alice')
+        response.gather(
+            num_digits=1 if "press" in next_question.lower() else None,
+            action='/voice-response',
+            method='POST',
+            timeout=10,
+            speech_timeout='auto',
+            speech_model='numbers_and_commands'
+        )
+        
+        return str(response)
+    
+    except Exception as e:
+        logger.error(f"Response handler error: {e}", exc_info=True)
+        response.say("Sorry, I couldn't process that. Please try again.")
+        return str(response)
+
+
+@app.route('/voice-voicemail', methods=['POST'])
+def handle_voice_voicemail():
+    """
+    Handle voicemail recording.
+    """
+    
+    caller = request.form.get('From')
+    recording_url = request.form.get('RecordingUrl')
+    
+    logger.info(f"[VOICEMAIL] Received from {caller}: {recording_url}")
+    
+    response = VoiceResponse()
+    response.say("Thank you for your message. We'll get back to you soon.", voice='alice')
+    response.hangup()
+    
+    # TODO: Download and transcribe voicemail
+    # TODO: Process like text intake
+    
+    return str(response)
+
+
+# ============================================================
+# SMS / TEXT ROUTES (EXISTING)
+# ============================================================
+
 @app.route('/webhook', methods=['POST'])
 def handle_webhook():
     """
-    Main webhook handler - handles both text and photo messages.
+    Handle SMS/WhatsApp messages (unchanged from Phase 2).
     """
     
     sender = request.form.get('From')
@@ -103,7 +353,7 @@ def handle_webhook():
             send_reply(sender, welcome, channel)
             return 'ok', 200
         
-        # === HANDLE PHOTOS ===
+        # Handle photos
         if num_media > 0:
             logger.info(f"Received {num_media} photo(s) from {sender}")
             
@@ -111,38 +361,18 @@ def handle_webhook():
                 media_url = request.form.get(f'MediaUrl{i}')
                 content_type = request.form.get(f'MediaContentType{i}', 'image/jpeg')
                 
-                logger.debug(f"Processing photo {i+1}/{num_media}: {content_type}")
-                
                 try:
-                    # Download the photo
                     image_data = download_photo(media_url)
                     media_type = get_media_type(content_type)
-                    
-                    # Analyze with Claude vision
                     analysis_result = analyze_roof_photo(image_data, media_type)
                     
                     if analysis_result['success']:
-                        # Format and send analysis
                         response = format_photo_analysis(analysis_result)
-                        logger.info(f"Formatted response length: {len(response)} chars")
-                        logger.info(f"FULL RESPONSE:\n{response}")  # ADD THIS LINE
-                        logger.debug(f"Response preview: {response[:200]}")  # Log first 200 chars
-                        
-                        if response and len(response) > 0:
-                            send_reply(sender, response, channel)
-                        else:
-                            logger.error(f"Empty response from photo analysis!")
-                            error_msg = "Analysis failed - empty response"
-                            send_reply(sender, error_msg, channel)
-                        
-                        # Log the analysis
+                        send_reply(sender, response, channel)
                         logger.info(f"✓ Analyzed photo {i+1} for {sender}")
-                        logger.debug(f"Issues found: {analysis_result['visible_issues']}")
                     else:
-                        # Analysis failed
                         error_msg = "Sorry, I couldn't analyze that photo. Try another one."
                         send_reply(sender, error_msg, channel)
-                        logger.error(f"Photo analysis failed: {analysis_result.get('error')}")
                 
                 except Exception as e:
                     logger.error(f"Photo {i+1} error: {str(e)}", exc_info=True)
@@ -150,18 +380,14 @@ def handle_webhook():
             
             return 'ok', 200
         
-        # === HANDLE TEXT ===
+        # Handle text
         if message_body:
-            logger.debug(f"Processing text from {sender}")
-            
-            # Check if intake is already complete
             if is_intake_complete(collected_data):
-                logger.info(f"Intake complete for {sender}, acknowledging")
                 ack = "Thanks! We'll be in touch soon. Feel free to send photos of any roof issues."
                 send_reply(sender, ack, channel)
                 return 'ok', 200
             
-            # Extract data from message
+            # Extract data
             if not collected_data['name']:
                 collected_data['name'] = message_body
             elif not collected_data['address']:
@@ -173,38 +399,29 @@ def handle_webhook():
             elif not collected_data['visit_time']:
                 collected_data['visit_time'] = message_body
             
-            logger.debug(f"Collected: {collected_data}")
-            
             try:
-                # Get next question from Claude
                 response = get_next_question(conversation_history, message_body, collected_data)
-                
-                # Update conversation
                 updated_history = get_conversation_history(sender)
                 update_conversation_history(sender, updated_history)
                 
-                # Save collected data
                 for key, value in collected_data.items():
                     if value:
                         update_collected_data(sender, key, value)
                 
-                # Check if intake is now complete
                 if is_intake_complete(collected_data):
-                    logger.info(f"Intake complete for {sender}")
                     response = get_completion_message(collected_data)
                 
                 send_reply(sender, response, channel)
                 logger.info(f"Sent response to {sender}")
-                
+            
             except Exception as e:
-                logger.error(f"Claude error for {sender}: {str(e)}", exc_info=True)
-                error_msg = "Sorry, I hit a snag. Can you try again?"
-                send_reply(sender, error_msg, channel)
+                logger.error(f"Claude error: {str(e)}", exc_info=True)
+                send_reply(sender, "Sorry, I hit a snag. Can you try again?", channel)
         
         return 'ok', 200
-        
+    
     except Exception as e:
-        logger.error(f"Webhook error from {sender}: {str(e)}", exc_info=True)
+        logger.error(f"Webhook error: {str(e)}", exc_info=True)
         return 'error', 500
 
 
@@ -221,15 +438,17 @@ def send_reply(phone: str, message: str, channel: str):
         logger.error(f"Failed to send: {e}", exc_info=True)
 
 
+# ============================================================
+# HEALTH & DASHBOARD ROUTES
+# ============================================================
+
 @app.route('/health', methods=['GET'])
 def health_check():
-    """Health check endpoint."""
-    return {'status': 'ok', 'phase': 'Phase 2 - Photo Analysis'}, 200
+    return {'status': 'ok', 'phase': 'Phase 3 - Voice IVR'}, 200
 
 
 @app.route('/intake/<phone>', methods=['GET'])
 def view_intake(phone: str):
-    """View client intake."""
     try:
         return get_client_summary(phone), 200
     except Exception as e:
@@ -238,7 +457,6 @@ def view_intake(phone: str):
 
 @app.route('/intakes', methods=['GET'])
 def list_intakes():
-    """List all active intakes."""
     try:
         clients = get_all_clients()
         return {'count': len(clients), 'clients': [get_client_summary(p) for p in clients]}, 200
@@ -260,8 +478,8 @@ def server_error(error):
 
 if __name__ == '__main__':
     logger.info("="*60)
-    logger.info("Starting RoofBot Phase 2")
-    logger.info("Text intake + Photo analysis enabled")
+    logger.info("Starting RoofBot Phase 3.1")
+    logger.info("Voice IVR + SMS + Photo Analysis")
     logger.info("="*60)
     logger.info(f"Twilio: {TWILIO_PHONE_NUMBER}")
     logger.info("="*60)
