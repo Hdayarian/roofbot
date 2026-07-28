@@ -247,5 +247,32 @@ def extract_voice_field(text: str, field_type: str) -> str:
     return text.strip()
 
 
+# Add these functions to voice_handler_v2.py
+
+def get_repeat_customer_prompt(customer_name: str, last_issue: str) -> str:
+    """Get greeting for repeat customers."""
+    return f"Hi {customer_name}! We have your previous information on file. Your last issue was {last_issue}. Would you like to update anything, or shall we proceed with scheduling?"
+
+
+def is_customer_returning(phone: str) -> tuple:
+    """
+    Check if customer is returning.
+    Returns: (is_returning: bool, customer_info: dict or None)
+    """
+    from src.utils.database import get_customer_by_phone, get_latest_intake
+    
+    customer = get_customer_by_phone(phone)
+    
+    if not customer:
+        return False, None
+    
+    intake = get_latest_intake(customer['id'])
+    
+    return True, {
+        'customer': customer,
+        'intake': intake
+    }
+
+
 if __name__ == '__main__':
     print("Voice handler v2 (multilingual) loaded")
