@@ -1,6 +1,7 @@
 """
-RoofBot Flask Application - Phase 3.1
-Text intake + Photo analysis + Voice IVR system.
+RoofBot Flask Application - Phase 3.2
+Text intake + Photo analysis + Multilingual Voice IVR system.
+Languages: English, Persian, French, Mandarin, Hindi
 """
 
 import os
@@ -8,6 +9,7 @@ from flask import Flask, request
 from twilio.rest import Client
 from twilio.twiml.voice_response import VoiceResponse
 from dotenv import load_dotenv
+from anthropic import Anthropic
 
 from src.utils.logging import setup_logging, get_logger
 from src.handlers.claude_handler import get_next_question, get_welcome_message
@@ -18,11 +20,12 @@ from src.handlers.photo_handler import (
     format_photo_analysis
 )
 from src.handlers.voice_handler_v2 import (
-    get_ivr_greeting,
+    get_language_menu,
     get_voice_greeting,
     get_next_voice_question,
     transcribe_voice_recording,
-    extract_voice_field
+    extract_voice_field,
+    get_language_codes
 )
 from src.utils.state_manager import (
     load_conversation,
@@ -34,6 +37,9 @@ from src.utils.state_manager import (
     get_all_clients,
     get_client_summary
 )
+
+
+anthropic_client = Anthropic()
 
 setup_logging()
 logger = get_logger(__name__)
@@ -50,7 +56,7 @@ if not all([TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_PHONE_NUMBER]):
     raise ValueError("Twilio credentials not configured")
 
 twilio_client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
-logger.info(f"RoofBot Phase 3 initialized with {TWILIO_PHONE_NUMBER}")
+logger.info(f"RoofBot Phase 3.2 initialized with {TWILIO_PHONE_NUMBER}")
 
 
 def is_intake_complete(collected_data: dict) -> bool:
@@ -72,8 +78,26 @@ def get_completion_message(collected_data: dict) -> str:
     )
 
 
+def get_caller_language(caller: str) -> str:
+    """Get caller's selected language."""
+    session_file = f"client_states/{caller}_language.txt"
+    try:
+        with open(session_file, 'r') as f:
+            return f.read().strip()
+    except:
+        return 'en'  # Default to English
+
+
+def set_caller_language(caller: str, language_code: str):
+    """Store caller's language choice."""
+    session_file = f"client_states/{caller}_language.txt"
+    with open(session_file, 'w') as f:
+        f.write(language_code)
+    logger.info(f"Set language to {language_code} for {caller}")
+
+
 # ============================================================
-# VOICE / IVR ROUTES
+# VOICE / IVR ROUTES - MULTILINGUAL
 # ============================================================
 
 @app.route('/voice', methods=['POST'])
@@ -91,8 +115,8 @@ def handle_incoming_call():
         # Create TwiML response with IVR menu
         response = VoiceResponse()
         
-        # Initial greeting
-        response.say(get_ivr_greeting(), voice='alice')
+        # Initial greeting (English only for menu)
+        response.say("Hello! Welcome to Roofing Company. Press 1 to speak with our AI assistant about your roofing issue, or press 2 to leave a voicemail.", voice='alice')
         
         # Gather DTMF input (menu)
         gather = response.gather(
@@ -126,23 +150,20 @@ def handle_voice_menu():
     
     try:
         if digits == '1':
-            # Voice agent intake (recording-based)
-            logger.info(f"Routing {caller} to voice intake")
-            
-            # Clear old state by deleting the state file
-            import os
-            state_file = f"client_states/{caller}.json"
-            if os.path.exists(state_file):
-                os.remove(state_file)
-                logger.info(f"Cleared old state for {caller}")
-            
-            response.say(get_voice_greeting(), voice='alice')
-            response.redirect('/voice-question')
+            # Show language selection menu
+            logger.info(f"Routing {caller} to language selection")
+            response.say(get_language_menu(), voice='alice')
+            response.gather(
+                num_digits=1,
+                action='/voice-language',
+                method='POST',
+                timeout=5
+            )
         
         elif digits == '2':
             # Voicemail
             logger.info(f"Recording voicemail from {caller}")
-            response.say("Please leave a message after the beep. We'll get back to you soon.", voice='alice')
+            response.say("Please leave a message after the beep.", voice='alice')
             response.record(
                 action='/voice-voicemail',
                 method='POST',
@@ -163,15 +184,72 @@ def handle_voice_menu():
         return str(response)
 
 
-@app.route('/voice-question', methods=['POST'])
-def handle_voice_question():
+@app.route('/voice-language', methods=['POST'])
+def handle_language_selection():
     """
-    Play question and record client's response.
-    This is the main intake flow for voice.
+    Handle language selection from IVR menu.
+    Store language for backend processing (Claude will use it).
+    But always speak English via voice (Twilio limitation).
     """
     
     caller = request.form.get('From')
-    logger.info(f"[VOICE] Playing question to {caller}")
+    digits = request.form.get('Digits')
+    
+    logger.info(f"[VOICE] Language selection from {caller}: {digits}")
+    
+    response = VoiceResponse()
+    
+    # Map digit to language code
+    language_map = {
+        '1': 'en',
+        '2': 'fa',
+        '3': 'fr',
+        '4': 'zh',
+        '5': 'hi'
+    }
+    
+    language_code = language_map.get(digits, 'en')
+    
+    try:
+        # Store language choice
+        set_caller_language(caller, language_code)
+        
+        # Clear old state
+        state_file = f"client_states/{caller}.json"
+        if os.path.exists(state_file):
+            os.remove(state_file)
+            logger.info(f"Cleared old state for {caller}")
+        
+        # ALWAYS speak in English (Twilio limitation)
+        # But Claude will process in their selected language
+        greeting = "Hi! I'm here to help with your roofing issue. What's your first name?"
+
+        logger.info(f"SPEAKING GREETING TO {caller}: {greeting}")  # ADD THIS
+
+
+        response.say(greeting, voice='alice')
+        response.redirect('/voice-question')
+        
+        logger.info(f"Language set to {language_code}, but speaking English")
+        return str(response)
+    
+    except Exception as e:
+        logger.error(f"Language selection error: {e}", exc_info=True)
+        response.say("Sorry, something went wrong.")
+        return str(response)
+
+
+@app.route('/voice-question', methods=['POST'])
+def handle_voice_question():
+    """
+    Play question in English and record response.
+    Claude will process response in caller's selected language.
+    """
+    
+    caller = request.form.get('From')
+    language_code = get_caller_language(caller)
+    
+    logger.info(f"[VOICE] Playing question to {caller} ({language_code})")
     
     response = VoiceResponse()
     
@@ -192,19 +270,25 @@ def handle_voice_question():
         except:
             pass
         
-        # Get next question
-        question = get_next_voice_question(conversation_history, "", collected_data)
+        # Get next question (Claude will generate in their language, but we speak in English)
+        question = get_next_voice_question(conversation_history, "", collected_data, language_code)
+
+
+        logger.info(f"SPEAKING TO {caller}: {question}")  # ADD THIS LINE
+        # Extract English version of question
+        # For now, just use a generic English question
+        # english_question = "Can you please provide the next piece of information?"
         
         # Save history
         updated_history = get_conversation_history(caller)
         update_conversation_history(caller, updated_history)
         
-        # Play question and record response
+        # ALWAYS speak in English
         response.say(question, voice='alice')
         response.record(
             action='/voice-record',
             method='POST',
-            max_length=20,  # Max 20 seconds per response
+            max_length=20,
             finish_on_key='#'
         )
         
@@ -226,30 +310,33 @@ def handle_voice_record():
     
     caller = request.form.get('From')
     recording_url = request.form.get('RecordingUrl')
-    recording_status = request.form.get('RecordingStatus')
+    language_code = get_caller_language(caller)
     
-    logger.info(f"[VOICE] Recording received from {caller}: {recording_status}")
+    logger.info(f"[VOICE] Recording received from {caller} ({language_code})")
     
     response = VoiceResponse()
     
     try:
-        # Check if we got a recording URL (means recording succeeded)
+        # Check if we got a recording
         if not recording_url:
-            logger.warning(f"No recording URL received")
+            logger.warning(f"No recording URL for {caller}")
             response.say("Sorry, I didn't catch that. Please try again.", voice='alice')
             response.redirect('/voice-question')
             return str(response)
         
-        # Transcribe the recording
-        transcript = transcribe_voice_recording(recording_url)
+        # Get language-specific speech-to-text code
+        stt_language_code, _ = get_language_codes(language_code)
         
-        if not transcript:
-            logger.warning(f"Transcription failed for {caller}")
+        # Transcribe the recording in caller's language
+        transcript = transcribe_voice_recording(recording_url, stt_language_code)
+        
+        if not transcript or len(transcript.strip()) == 0:
+            logger.warning(f"Empty transcription for {caller}")
             response.say("Sorry, I couldn't understand that. Please try again.", voice='alice')
             response.redirect('/voice-question')
             return str(response)
         
-        logger.info(f"Transcribed: {transcript}")
+        logger.info(f"Transcribed ({language_code}): {transcript}")
         
         # Load state
         conversation_history = get_conversation_history(caller)
@@ -285,15 +372,44 @@ def handle_voice_record():
                 update_collected_data(caller, key, value)
         
         # Check if intake complete
+       # Check if intake complete
+        # Check if intake complete
         if is_intake_complete(collected_data):
-            completion = "Perfect! We have all the information we need. A specialist will call you within the next hour to confirm. Thank you!"
-            response.say(completion, voice='alice')
+            # Have Claude translate/summarize the data to English
+            summary_prompt = f"""Translate this roofing intake information to clear English and create a brief summary:
+
+        Name: {collected_data.get('name')}
+        Address: {collected_data.get('address')}
+        Issue: {collected_data.get('issue')}
+        Urgency: {collected_data.get('urgency')}
+        Visit Time: {collected_data.get('visit_time')}
+
+        Respond with ONLY a brief 2-3 sentence summary in English, suitable for text-to-speech. 
+        Make it sound natural and professional."""
+            
+            try:
+                # Call Claude to translate
+                translation = anthropic_client.messages.create(
+                    model='claude-opus-4-6',
+                    max_tokens=100,
+                    messages=[
+                        {'role': 'user', 'content': summary_prompt}
+                    ]
+                )
+                
+                summary = translation.content[0].text
+            except:
+                # Fallback if translation fails
+                summary = "Thank you for providing all the information. A specialist will call you within the next hour to confirm. Goodbye!"
+            
+            logger.info(f"SUMMARY FOR {caller}: {summary}")
+            response.say(summary, voice='alice')
             response.hangup()
             logger.info(f"[VOICE] Intake complete for {caller}")
             return str(response)
         
-        # Get next question
-        next_question = get_next_voice_question(conversation_history, transcript, collected_data)
+        # Get next question in caller's language
+        next_question = get_next_voice_question(conversation_history, transcript, collected_data, language_code)
         
         # Save updated history
         updated_history = get_conversation_history(caller)
@@ -321,6 +437,7 @@ def handle_voice_record():
 def handle_voice_voicemail():
     """
     Handle voicemail recording.
+    TODO: Download and transcribe voicemail
     """
     
     caller = request.form.get('From')
@@ -339,13 +456,13 @@ def handle_voice_voicemail():
 
 
 # ============================================================
-# SMS / TEXT ROUTES (EXISTING)
+# SMS / TEXT ROUTES (UNCHANGED FROM PHASE 2)
 # ============================================================
 
 @app.route('/webhook', methods=['POST'])
 def handle_webhook():
     """
-    Handle SMS/WhatsApp messages (unchanged from Phase 2).
+    Handle SMS/WhatsApp messages.
     """
     
     sender = request.form.get('From')
@@ -472,7 +589,7 @@ def send_reply(phone: str, message: str, channel: str):
 
 @app.route('/health', methods=['GET'])
 def health_check():
-    return {'status': 'ok', 'phase': 'Phase 3 - Voice IVR'}, 200
+    return {'status': 'ok', 'phase': 'Phase 3.2 - Multilingual Voice IVR'}, 200
 
 
 @app.route('/intake/<phone>', methods=['GET'])
@@ -506,8 +623,9 @@ def server_error(error):
 
 if __name__ == '__main__':
     logger.info("="*60)
-    logger.info("Starting RoofBot Phase 3.1")
-    logger.info("Voice IVR + SMS + Photo Analysis")
+    logger.info("Starting RoofBot Phase 3.2")
+    logger.info("Multilingual Voice IVR + SMS + Photo Analysis")
+    logger.info("Languages: English, Persian, French, Mandarin, Hindi")
     logger.info("="*60)
     logger.info(f"Twilio: {TWILIO_PHONE_NUMBER}")
     logger.info("="*60)
