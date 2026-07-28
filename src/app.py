@@ -17,11 +17,12 @@ from src.handlers.photo_handler import (
     analyze_roof_photo,
     format_photo_analysis
 )
-from src.handlers.voice_handler import (
+from src.handlers.voice_handler_v2 import (
     get_ivr_greeting,
     get_voice_greeting,
-    get_voice_response,
-    extract_voice_data
+    get_next_voice_question,
+    transcribe_voice_recording,
+    extract_voice_field
 )
 from src.utils.state_manager import (
     load_conversation,
@@ -125,10 +126,18 @@ def handle_voice_menu():
     
     try:
         if digits == '1':
-            # Voice agent intake
-            logger.info(f"Routing {caller} to voice agent")
+            # Voice agent intake (recording-based)
+            logger.info(f"Routing {caller} to voice intake")
+            
+            # Clear old state by deleting the state file
+            import os
+            state_file = f"client_states/{caller}.json"
+            if os.path.exists(state_file):
+                os.remove(state_file)
+                logger.info(f"Cleared old state for {caller}")
+            
             response.say(get_voice_greeting(), voice='alice')
-            response.redirect('/voice-intake')
+            response.redirect('/voice-question')
         
         elif digits == '2':
             # Voicemail
@@ -154,76 +163,15 @@ def handle_voice_menu():
         return str(response)
 
 
-@app.route('/voice-intake', methods=['POST'])
-def handle_voice_intake():
+@app.route('/voice-question', methods=['POST'])
+def handle_voice_question():
     """
-    Handle voice-based intake conversation.
-    This is a simplified version - real implementation would use Media Streams.
-    """
-    
-    caller = request.form.get('From')
-    logger.info(f"[VOICE] Starting voice intake with {caller}")
-    
-    response = VoiceResponse()
-    
-    # For Phase 3.1, we'll use gather + say for basic voice flow
-    # Real implementation would use WebSocket Media Streams for true real-time
-    
-    try:
-        # Load conversation history
-        conversation_history = get_conversation_history(caller)
-        collected_data = {
-            'name': None,
-            'address': None,
-            'issue': None,
-            'urgency': None,
-            'visit_time': None
-        }
-        
-        try:
-            existing = get_collected_data(caller)
-            collected_data.update(existing)
-        except:
-            pass
-        
-        # If intake complete, thank them
-        if is_intake_complete(collected_data):
-            response.say("Thank you for providing that information. A specialist will call you soon.", voice='alice')
-            response.hangup()
-            return str(response)
-        
-        # Get next question from Claude
-        next_question = get_voice_response(conversation_history, "", collected_data)
-        
-        # Speak the question and gather response
-        response.say(next_question, voice='alice')
-        response.gather(
-            num_digits=1 if "press" in next_question.lower() else None,
-            action='/voice-response',
-            method='POST',
-            timeout=10,
-            speech_timeout='auto',
-            speech_model='numbers_and_commands'
-        )
-        
-        return str(response)
-    
-    except Exception as e:
-        logger.error(f"Voice intake error: {e}", exc_info=True)
-        response.say("Sorry, I couldn't process that. Please try again.")
-        return str(response)
-
-
-@app.route('/voice-response', methods=['POST'])
-def handle_voice_response():
-    """
-    Handle user's voice response during intake.
+    Play question and record client's response.
+    This is the main intake flow for voice.
     """
     
     caller = request.form.get('From')
-    speech_result = request.form.get('SpeechResult')
-    
-    logger.info(f"[VOICE] Response from {caller}: {speech_result}")
+    logger.info(f"[VOICE] Playing question to {caller}")
     
     response = VoiceResponse()
     
@@ -244,48 +192,128 @@ def handle_voice_response():
         except:
             pass
         
-        # Extract data
+        # Get next question
+        question = get_next_voice_question(conversation_history, "", collected_data)
+        
+        # Save history
+        updated_history = get_conversation_history(caller)
+        update_conversation_history(caller, updated_history)
+        
+        # Play question and record response
+        response.say(question, voice='alice')
+        response.record(
+            action='/voice-record',
+            method='POST',
+            max_length=20,  # Max 20 seconds per response
+            finish_on_key='#'
+        )
+        
+        return str(response)
+    
+    except Exception as e:
+        logger.error(f"Voice question error: {e}", exc_info=True)
+        response.say("Sorry, something went wrong. Please hang up and try again.")
+        response.hangup()
+        return str(response)
+
+
+@app.route('/voice-record', methods=['POST'])
+def handle_voice_record():
+    """
+    Process recorded voice response.
+    Transcribe → Process with Claude → Play next question or completion.
+    """
+    
+    caller = request.form.get('From')
+    recording_url = request.form.get('RecordingUrl')
+    recording_status = request.form.get('RecordingStatus')
+    
+    logger.info(f"[VOICE] Recording received from {caller}: {recording_status}")
+    
+    response = VoiceResponse()
+    
+    try:
+        # Check if we got a recording URL (means recording succeeded)
+        if not recording_url:
+            logger.warning(f"No recording URL received")
+            response.say("Sorry, I didn't catch that. Please try again.", voice='alice')
+            response.redirect('/voice-question')
+            return str(response)
+        
+        # Transcribe the recording
+        transcript = transcribe_voice_recording(recording_url)
+        
+        if not transcript:
+            logger.warning(f"Transcription failed for {caller}")
+            response.say("Sorry, I couldn't understand that. Please try again.", voice='alice')
+            response.redirect('/voice-question')
+            return str(response)
+        
+        logger.info(f"Transcribed: {transcript}")
+        
+        # Load state
+        conversation_history = get_conversation_history(caller)
+        collected_data = {
+            'name': None,
+            'address': None,
+            'issue': None,
+            'urgency': None,
+            'visit_time': None
+        }
+        
+        try:
+            existing = get_collected_data(caller)
+            collected_data.update(existing)
+        except:
+            pass
+        
+        # Extract data from transcript
         if not collected_data['name']:
-            collected_data['name'] = speech_result
+            collected_data['name'] = transcript
         elif not collected_data['address']:
-            collected_data['address'] = speech_result
+            collected_data['address'] = transcript
         elif not collected_data['issue']:
-            collected_data['issue'] = speech_result
+            collected_data['issue'] = transcript
         elif not collected_data['urgency']:
-            collected_data['urgency'] = extract_voice_data(speech_result, 'urgency')
+            collected_data['urgency'] = extract_voice_field(transcript, 'urgency')
         elif not collected_data['visit_time']:
-            collected_data['visit_time'] = speech_result
+            collected_data['visit_time'] = transcript
         
         # Save collected data
         for key, value in collected_data.items():
             if value:
                 update_collected_data(caller, key, value)
         
-        # Get next question
-        next_question = get_voice_response(conversation_history, speech_result, collected_data)
-        
-        # If intake complete
+        # Check if intake complete
         if is_intake_complete(collected_data):
-            response.say("Perfect! We have all the information we need. A specialist will call you within the next hour.", voice='alice')
+            completion = "Perfect! We have all the information we need. A specialist will call you within the next hour to confirm. Thank you!"
+            response.say(completion, voice='alice')
             response.hangup()
+            logger.info(f"[VOICE] Intake complete for {caller}")
             return str(response)
         
-        # Continue conversation
+        # Get next question
+        next_question = get_next_voice_question(conversation_history, transcript, collected_data)
+        
+        # Save updated history
+        updated_history = get_conversation_history(caller)
+        update_conversation_history(caller, updated_history)
+        
+        # Play next question and record
         response.say(next_question, voice='alice')
-        response.gather(
-            num_digits=1 if "press" in next_question.lower() else None,
-            action='/voice-response',
+        response.record(
+            action='/voice-record',
             method='POST',
-            timeout=10,
-            speech_timeout='auto',
-            speech_model='numbers_and_commands'
+            max_length=20,
+            finish_on_key='#'
         )
         
         return str(response)
     
     except Exception as e:
-        logger.error(f"Response handler error: {e}", exc_info=True)
-        response.say("Sorry, I couldn't process that. Please try again.")
+        logger.error(f"Recording handler error: {e}", exc_info=True)
+        response.say("Sorry, something went wrong. Please hang up and try again.")
+        response.hangup()
         return str(response)
 
 
