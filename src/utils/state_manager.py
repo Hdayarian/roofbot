@@ -101,17 +101,49 @@ def update_conversation_history(phone_number: str, history: list):
     save_conversation(phone_number, state)
 
 
-def get_collected_data(phone_number: str) -> dict:
-    """Get the client's collected intake data (name, address, etc.)."""
-    state = load_conversation(phone_number)
-    return state.get('collected_data', {})
+def get_collected_data(caller: str) -> dict:
+    """Get collected intake data for a caller."""
+    try:
+        state_file = f"client_states/{caller}.json"
+        
+        if not os.path.exists(state_file):
+            return {}
+        
+        with open(state_file, 'r') as f:
+            data = json.load(f)
+        
+        return data.get('collected_data', {})
+    
+    except Exception as e:
+        logger.error(f"Error loading collected data: {e}")
+        return {}
 
 
-def update_collected_data(phone_number: str, key: str, value: str):
-    """Update a single piece of collected data for a client."""
-    state = load_conversation(phone_number)
-    state['collected_data'][key] = value
-    save_conversation(phone_number, state)
+def update_collected_data(caller: str, key: str, value: str):
+    """Update a specific field in collected data."""
+    try:
+        state_file = f"client_states/{caller}.json"
+        data = {}
+        
+        # Load existing data
+        if os.path.exists(state_file):
+            with open(state_file, 'r') as f:
+                data = json.load(f)
+        
+        # Update the field
+        if 'collected_data' not in data:
+            data['collected_data'] = {}
+        
+        data['collected_data'][key] = value
+        
+        # Save back
+        with open(state_file, 'w') as f:
+            json.dump(data, f, indent=2)
+        
+        logger.debug(f"Updated {caller} {key}={value}")
+    
+    except Exception as e:
+        logger.error(f"Error updating collected data: {e}")
 
 
 def clear_client_state(phone_number: str):

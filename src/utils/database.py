@@ -41,6 +41,8 @@ def init_database():
         CREATE TABLE intakes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             customer_id INTEGER NOT NULL,
+            postal_code TEXT,
+            unit_number TEXT,
             issue TEXT,
             urgency TEXT,
             visit_time TEXT,
@@ -184,16 +186,16 @@ def get_latest_intake(customer_id: int) -> dict:
         conn.close()
 
 
-def save_intake(customer_id: int, issue: str, urgency: str, visit_time: str, intake_type: str = 'voice') -> int:
+def save_intake(customer_id: int, issue: str, urgency: str, visit_time: str, postal_code: str = None, unit_number: str = None, intake_type: str = 'voice') -> int:
     """Save an intake and return intake ID."""
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     
     try:
         cursor.execute('''
-            INSERT INTO intakes (customer_id, issue, urgency, visit_time, intake_type)
-            VALUES (?, ?, ?, ?, ?)
-        ''', (customer_id, issue, urgency, visit_time, intake_type))
+            INSERT INTO intakes (customer_id, postal_code, unit_number, issue, urgency, visit_time, intake_type)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        ''', (customer_id, postal_code, unit_number, issue, urgency, visit_time, intake_type))
         
         conn.commit()
         intake_id = cursor.lastrowid

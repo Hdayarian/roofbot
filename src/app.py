@@ -11,6 +11,8 @@ from twilio.rest import Client
 from twilio.twiml.voice_response import VoiceResponse
 from dotenv import load_dotenv
 from datetime import datetime
+from src.utils.email_handler import send_intake_alert
+from src.handlers.voicemail_handler import process_voicemail
 
 from src.utils.logging import setup_logging, get_logger
 from src.utils.database import (
@@ -75,7 +77,7 @@ logger.info(f"RoofBot Phase 4 initialized with {TWILIO_PHONE_NUMBER}")
 
 def is_intake_complete(collected_data: dict) -> bool:
     """Check if all required fields are collected."""
-    required = ['name', 'address', 'issue', 'urgency', 'visit_time']
+    required = ['name', 'postal_code', 'unit_number', 'issue', 'urgency', 'visit_time']
     return all(collected_data.get(field) for field in required)
 
 
@@ -285,12 +287,13 @@ def handle_voice_question():
     try:
         conversation_history = get_conversation_history(caller)
         collected_data = {
-            'name': None,
-            'address': None,
-            'issue': None,
-            'urgency': None,
-            'visit_time': None
-        }
+        'name': None,
+        'postal_code': None,
+        'unit_number': None,
+        'issue': None,
+        'urgency': None,
+        'visit_time': None
+    }
         
         try:
             existing = get_collected_data(caller)
@@ -350,39 +353,54 @@ def handle_voice_record():
         
         logger.info(f"Transcribed ({language_code}): {transcript}")
         
+        # Load state
         conversation_history = get_conversation_history(caller)
         collected_data = {
             'name': None,
-            'address': None,
+            'postal_code': None,
+            'unit_number': None,
             'issue': None,
             'urgency': None,
             'visit_time': None
         }
-        
+
         try:
             existing = get_collected_data(caller)
+            logger.info(f"LOADED from state: {existing}")  # ADD THIS
             collected_data.update(existing)
-        except:
-            pass
-        
+        except Exception as e:
+            logger.error(f"Error loading collected data: {e}")
+
+        logger.info(f"CURRENT collected_data: {collected_data}")  # ADD THIS
+
         # Extract data
         if not collected_data['name']:
             collected_data['name'] = transcript
-        elif not collected_data['address']:
-            collected_data['address'] = transcript
+            logger.info(f"SET name to: {transcript}")
+        elif not collected_data['postal_code']:
+            collected_data['postal_code'] = transcript.upper()
+            logger.info(f"SET postal_code to: {transcript}")
+        elif not collected_data['unit_number']:
+            collected_data['unit_number'] = transcript
+            logger.info(f"SET unit_number to: {transcript}")
         elif not collected_data['issue']:
             collected_data['issue'] = transcript
+            logger.info(f"SET issue to: {transcript}")
         elif not collected_data['urgency']:
             collected_data['urgency'] = extract_voice_field(transcript, 'urgency')
+            logger.info(f"SET urgency to: {collected_data['urgency']}")
         elif not collected_data['visit_time']:
             collected_data['visit_time'] = transcript
-        
+            logger.info(f"SET visit_time to: {transcript}")
+
         # Save collected data
         for key, value in collected_data.items():
             if value:
                 update_collected_data(caller, key, value)
+
+        logger.info(f"FINAL collected_data before check: {collected_data}")  # ADD THIS
+        logger.info(f"is_intake_complete result: {is_intake_complete(collected_data)}")  # ADD THIS
         
-        # Check if intake complete
         if is_intake_complete(collected_data):
             # Get or create customer
             customer_id = get_or_create_customer(caller, collected_data['name'])
@@ -393,8 +411,21 @@ def handle_voice_record():
                 collected_data['issue'],
                 collected_data['urgency'],
                 collected_data['visit_time'],
+                postal_code=collected_data['postal_code'],
+                unit_number=collected_data['unit_number'],
                 intake_type='voice'
             )
+            
+            # Send email alert
+            customer = get_customer_by_phone(caller)
+            send_intake_alert(customer, {
+                'postal_code': collected_data['postal_code'],
+                'unit_number': collected_data['unit_number'],
+                'issue': collected_data['issue'],
+                'urgency': collected_data['urgency'],
+                'visit_time': collected_data['visit_time'],
+                'intake_type': 'voice'
+            })
             
             # Generate summary via Claude
             summary_prompt = f"""Translate this roofing intake information to clear English and create a brief summary:
@@ -448,7 +479,7 @@ Respond with ONLY a brief 2-3 sentence summary in English, suitable for text-to-
 
 @app.route('/voice-voicemail', methods=['POST'])
 def handle_voice_voicemail():
-    """Handle voicemail recording."""
+    """Handle voicemail recording - auto-process."""
     
     caller = request.form.get('From')
     recording_url = request.form.get('RecordingUrl')
@@ -459,9 +490,46 @@ def handle_voice_voicemail():
     response.say("Thank you for your message. We'll get back to you soon.", voice='alice')
     response.hangup()
     
-    # TODO: Download and transcribe voicemail
+    # Auto-process voicemail in background
+    try:
+        success = process_voicemail(caller, recording_url)
+        if success:
+            logger.info(f"✓ Voicemail processed and intake created for {caller}")
+        else:
+            logger.warning(f"Voicemail processing failed for {caller}")
+    except Exception as e:
+        logger.error(f"Voicemail processing error: {e}", exc_info=True)
     
     return str(response)
+
+@app.route('/api/send-reminder/<int:intake_id>', methods=['POST'])
+def send_reminder(intake_id):
+    """Send SMS reminder to customer about their appointment."""
+    try:
+        data = request.json
+        message = data.get('message')
+        
+        if not message:
+            return jsonify({'success': False, 'error': 'Message required'}), 400
+        
+        # Get intake info
+        intake = get_intake_by_id(intake_id)
+        if not intake:
+            return jsonify({'success': False, 'error': 'Intake not found'}), 404
+        
+        # Send SMS via Twilio
+        twilio_client.messages.create(
+            body=message,
+            from_=TWILIO_PHONE_NUMBER,
+            to=intake['phone']
+        )
+        
+        logger.info(f"✓ Reminder sent to {intake['phone']}")
+        return jsonify({'success': True, 'message': f'Reminder sent to {intake["phone"]}'}), 200
+    
+    except Exception as e:
+        logger.error(f"Error sending reminder: {e}", exc_info=True)
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 
 # ============================================================
@@ -482,11 +550,12 @@ def handle_webhook():
     try:
         conversation_history = get_conversation_history(sender)
         collected_data = {
-            'name': None,
-            'address': None,
-            'issue': None,
-            'urgency': None,
-            'visit_time': None
+                    'name': None,
+                    'postal_code': None,
+                    'unit_number': None,
+                    'issue': None,
+                    'urgency': None,
+                    'visit_time': None
         }
         
         try:
@@ -564,7 +633,17 @@ def handle_webhook():
                 if is_intake_complete(collected_data):
                     # Save to database
                     customer_id = get_or_create_customer(sender, collected_data['name'])
-                    save_intake(customer_id, collected_data['issue'], collected_data['urgency'], collected_data['visit_time'], intake_type='sms')
+                    # Note: save_intake doesn't have postal_code/unit_number yet
+                    # We'll update the function signature
+                    intake_id = save_intake(
+                        customer_id,
+                        collected_data['issue'],
+                        collected_data['urgency'],
+                        collected_data['visit_time'],
+                        postal_code=collected_data['postal_code'],
+                        unit_number=collected_data['unit_number'],
+                        intake_type='voice'
+                    )
                     
                     response_text = f"Perfect! Here's your intake:\nName: {collected_data['name']}\nAddress: {collected_data['address']}\nIssue: {collected_data['issue']}\nUrgency: {collected_data['urgency']}\nVisit: {collected_data['visit_time']}\n\nA team member will contact you shortly!"
                 

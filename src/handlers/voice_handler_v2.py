@@ -64,18 +64,21 @@ However, you MUST respond ONLY IN ENGLISH. Do not respond in {language}. Do not 
 
 RESPOND ONLY IN ENGLISH.
 
-Collect these 5 pieces of information:
+Collect these pieces of information:
 1. Customer's first name
-2. Property address
-3. Roofing issue description
-4. Urgency level
-5. Preferred visit time
+2. Postal code (e.g., V6B 1A1)
+3. House/unit number (e.g., 313 or 9399)
+4. Roofing issue description
+5. Urgency level
+6. Preferred visit time
 
 Rules:
 - Keep responses SHORT (1 sentence max)
 - Ask ONE question at a time
 - Be friendly and professional
 - RESPOND ONLY IN ENGLISH (not {language})
+- For postal code: just the code (V6B 1A1 format)
+- For unit/house number: just the number(s)
 
 Collected information:
 {collected_data}
@@ -116,11 +119,13 @@ def get_next_voice_question(conversation_history: list, user_message: str, colle
         Claude's next question in specified language
     """
     
-    # Determine what's still needed
+        # Determine what's still needed
     if not collected_data.get('name'):
         next_field = "name"
-    elif not collected_data.get('address'):
-        next_field = "address"
+    elif not collected_data.get('postal_code'):
+        next_field = "postal code"
+    elif not collected_data.get('unit_number'):
+        next_field = "unit or house number"
     elif not collected_data.get('issue'):
         next_field = "issue"
     elif not collected_data.get('urgency'):
