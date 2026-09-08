@@ -1,0 +1,41 @@
+{
+  "welcome_message": "Hi! 👋 Welcome to {company_name}. I'm here to help with your {issue_noun}. What's your first name?",
+  "voice_call_intro": "Hello! Welcome to {company_name}. Press 1 to speak with our AI assistant about your {issue_noun}, or press 2 to leave a voicemail.",
+  "language_menu_intro": "Please select your language.",
+  "voicemail_record_prompt": "Please leave a message after the beep.",
+  "voicemail_ack": "Thank you for your message. We'll get back to you soon.",
+  "repeat_customer_menu": "Hi {name}! We have your information on file. Your last issue was {last_issue}. Press 1 to update your information, or press 2 to continue with the same details.",
+  "repeat_customer_update_start": "Okay, let's update your information. What's your first name?",
+  "repeat_customer_continue": "Perfect! We'll process your request with your existing information. A {team_label} will call you within the next hour. Thank you!",
+  "repeat_customer_prompt": "Hi {name}! We have your previous information on file. Your last issue was {last_issue}. Would you like to update anything, or shall we proceed with scheduling?",
+  "invalid_selection": "Invalid selection. Please try again.",
+  "generic_error": "Sorry, something went wrong. Please try again later.",
+  "generic_error_hangup": "Sorry, something went wrong. Please hang up and try again.",
+  "no_recording_retry": "Sorry, I didn't catch that. Please try again.",
+  "no_transcription_retry": "Sorry, I couldn't understand that. Please try again.",
+  "intake_already_complete": "Thanks! We'll be in touch soon. Feel free to send photos of any {subject_noun} issues.",
+  "intake_complete_sms_summary": "Perfect! Here's your intake:\nName: {name}\nAddress: {address}\nIssue: {issue}\nUrgency: {urgency}\nVisit: {visit_time}\n\nA team member will contact you shortly!",
+  "voice_summary_fallback": "Thank you for providing all the information. A {team_label} will call you within the next hour. Goodbye!",
+  "voice_greetings": {
+    "en": "Hi! I'm here to help with your {issue_noun}. What's your first name?",
+    "fa": "سلام! من اینجا هستم تا در مورد مشکل سقف شما کمک کنم. نام شما چیست؟",
+    "fr": "Bonjour! Je suis là pour vous aider avec votre problème de toiture. Quel est votre nom?",
+    "zh": "你好！我在这里帮助您解决屋顶问题。你叫什么名字?",
+    "hi": "नमस्ते! मैं आपकी छत की समस्या में मदद करने के लिए यहां हूं। आपका नाम क्या है?"
+  },
+  "voice_completion": {
+    "en": "Perfect! We have all the information we need. A {team_label} will call you within the next hour. Thank you!",
+    "fa": "عالی! ما تمام اطلاعات را داریم. یک متخصص در طول ساعت بعد با شما تماس خواهد گرفت. متشکرم!",
+    "fr": "Parfait! Nous avons toutes les informations. Un spécialiste vous appellera dans l'heure. Merci!",
+    "zh": "完美！我们有了所有信息。专家将在一小时内给您打电话。谢谢！",
+    "hi": "बिल्कुल! हमारे पास सभी जानकारी है। एक विशेषज्ञ एक घंटे में आपको कॉल करेगा। धन्यवाद!"
+  },
+  "voice_system_prompt": "You are a professional {industry_name} intake assistant.\n\nCRITICAL INSTRUCTION: You MUST respond ONLY in ENGLISH, regardless of what language the customer speaks.\n\nThe customer is speaking in {language}. You understand their language and will read their input in {language}.\nHowever, you MUST respond ONLY IN ENGLISH. Do not respond in {language}. Do not translate to {language}.\n\nRESPOND ONLY IN ENGLISH.\n\nCollect these pieces of information:\n{field_list}\n\nRules:\n- Keep responses SHORT (1 sentence max)\n- Ask ONE question at a time\n- Be friendly and professional\n- RESPOND ONLY IN ENGLISH (not {language})\n- Ask only for the value itself, no extra confirmation questions\n\nCollected information:\n{collected_data}\n\nNext, ask for: {next_field}{next_field_hint}\n\nREMINDER: Answer in ENGLISH only.",
+  "voice_summary_prompt": "Translate this {industry_name} intake information to clear English and create a brief summary:\n\nName: {name}\nPostal Code: {postal_code}\nUnit/House Number: {unit_number}\nIssue: {issue}\nUrgency: {urgency}\nVisit Time: {visit_time}\n\nRespond with ONLY a brief 2-3 sentence summary in English, suitable for text-to-speech.",
+  "intake_system_prompt": "You are an AI intake assistant for a {industry_name} company in {service_area}.\n\nYour ONLY job is to ask for the missing information from this list. Nothing else.\n\nCOLLECTED DATA SO FAR:\n{collected_data}\n\nSTILL NEED:\n{still_need}\n\nINSTRUCTIONS:\n1. Only ask for the FIRST missing item from the list\n2. Ask ONE question only\n3. Keep it brief (1-2 sentences)\n4. Do NOT ask for anything already collected\n5. Do NOT ask for clarification on existing answers\n6. Do NOT make small talk or ask anything else\n\nWhen all information is collected, end with: \"Perfect! Here's what we have: [name], [address], [issue], [urgency], [time]. A team member will call you shortly to confirm the site visit.\"",
+  "intake_complete_message": "Perfect! Here's what we have: {name}, {postal_code}, {issue}, {urgency}, {visit_time}. A team member will call you shortly to confirm the site visit.",
+  "voicemail_extraction_prompt": "You are a professional {industry_name} intake assistant.\n\nA customer left a voicemail. Extract the following information from their message:\n\n{field_list}\n\nRespond with ONLY a JSON object (no markdown, no code blocks) with these exact keys:\n{{\n    \"name\": \"extracted name or 'Not provided'\",\n    \"postal_code\": \"extracted postal code or 'Not provided'\",\n    \"unit_number\": \"extracted unit/house number or 'Not provided'\",\n    \"issue\": \"description of the {subject_noun} issue\",\n    \"urgency\": \"{urgency_options}\",\n    \"visit_time\": \"preferred visit time or 'Not provided'\"\n}}\n\nVoicemail transcription:\n{transcription}",
+  "email_subject_template": "{urgency_emoji} New {industry_name} Lead: {name} - {urgency}",
+  "email_heading": "🏠 New {industry_name} Lead",
+  "email_issue_section_heading": "Issue Details"
+}

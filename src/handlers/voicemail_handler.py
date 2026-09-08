@@ -1,5 +1,6 @@
 """
 Voicemail handler - transcribes and auto-processes voicemail into intakes.
+The extraction prompt comes from config/prompts.json - see CUSTOMIZE.md.
 """
 
 import requests
@@ -7,6 +8,12 @@ import json
 from google.cloud import speech_v1
 from anthropic import Anthropic
 from src.utils.logging import get_logger
+from src.utils.config_loader import (
+    format_prompt,
+    get_field_list_text,
+    get_urgency_options_text,
+    get_urgency_levels,
+)
 from src.utils.database import (
     get_or_create_customer,
     save_intake,
@@ -24,30 +31,6 @@ anthropic_client = Anthropic()
 
 TWILIO_ACCOUNT_SID = os.getenv('TWILIO_ACCOUNT_SID')
 TWILIO_AUTH_TOKEN = os.getenv('TWILIO_AUTH_TOKEN')
-
-VOICEMAIL_EXTRACTION_PROMPT = """You are a professional roofing intake assistant. 
-
-A customer left a voicemail. Extract the following information from their message:
-
-1. **Name** - customer's name (if mentioned)
-2. **Postal Code** - their postal code (if mentioned)
-3. **Unit/House Number** - unit or house number (if mentioned)
-4. **Issue** - what's wrong with their roof
-5. **Urgency** - how urgent is it? (Immediate, This week, Next few weeks, Planning ahead)
-6. **Visit Time** - when they want someone to visit (if mentioned)
-
-Respond with ONLY a JSON object (no markdown, no code blocks) with these exact keys:
-{{
-    "name": "extracted name or 'Not provided'",
-    "postal_code": "extracted postal code or 'Not provided'",
-    "unit_number": "extracted unit/house number or 'Not provided'",
-    "issue": "description of the roofing issue",
-    "urgency": "Immediate/This week/Next few weeks/Planning ahead",
-    "visit_time": "preferred visit time or 'Not provided'"
-}}
-
-Voicemail transcription:
-{transcription}"""
 
 
 def transcribe_voicemail(recording_url: str) -> str:
@@ -91,7 +74,12 @@ def extract_voicemail_info(transcription: str) -> dict:
     try:
         logger.info("Extracting info from voicemail via Claude...")
         
-        prompt = VOICEMAIL_EXTRACTION_PROMPT.format(transcription=transcription)
+        prompt = format_prompt(
+            'voicemail_extraction_prompt',
+            field_list=get_field_list_text(),
+            urgency_options=get_urgency_options_text(),
+            transcription=transcription,
+        )
         
         response = anthropic_client.messages.create(
             model='claude-opus-4-6',
@@ -117,12 +105,14 @@ def extract_voicemail_info(transcription: str) -> dict:
     
     except Exception as e:
         logger.error(f"Error extracting voicemail info: {e}", exc_info=True)
+        fallback_urgency_levels = get_urgency_levels()
+        fallback_urgency = fallback_urgency_levels[min(1, len(fallback_urgency_levels) - 1)]['label']
         return {
             'name': 'Not provided',
             'postal_code': 'Not provided',
             'unit_number': 'Not provided',
             'issue': transcription,
-            'urgency': 'This week',
+            'urgency': fallback_urgency,
             'visit_time': 'Not provided'
         }
 

@@ -1,0 +1,24 @@
+{
+  "subject_noun": "roof",
+  "analysis_prompt": "Analyze this {subject_noun} photo BRIEFLY. \n\nBe concise - max 200 words.\n\nFormat:\nISSUES: [damage seen]\nURGENCY: [immediate/soon/can wait]\nACTION: [what to do]\n\nKeep it SHORT for text message.",
+
+  "issue_keywords": [
+    { "label": "Leak", "keywords": ["leak"] },
+    { "label": "Missing shingles", "keywords": ["missing", "shingle"] },
+    { "label": "Damage/cracks", "keywords": ["damage", "crack"] },
+    { "label": "Wear/age", "keywords": ["wear", "aged"] },
+    { "label": "Moss/algae growth", "keywords": ["moss", "algae"] },
+    { "label": "Flashing issues", "keywords": ["flashing"] }
+  ],
+  "default_issue_label": "General wear visible",
+
+  "urgency_keywords": [
+    { "label": "Immediate", "keywords": ["immediate", "urgent", "emergency", "asap", "right now", "critical"] },
+    { "label": "Soon", "keywords": ["soon", "this week", "important", "should", "recommend"] }
+  ],
+  "default_urgency_label": "Can wait",
+
+  "default_recommendation": "Professional inspection recommended",
+  "no_analysis_message": "Couldn't analyze photo. Try again.",
+  "analysis_reply_prefix": "Roof analysis:"
+}

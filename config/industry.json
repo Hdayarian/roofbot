@@ -1,0 +1,35 @@
+{
+  "industry_name": "Roofing",
+  "company_name": "Roofing Company",
+  "bot_name": "RoofBot",
+  "service_area": "Vancouver, Canada",
+  "subject_noun": "roof",
+  "issue_noun": "roofing issue",
+  "default_issue_description": "a roofing issue",
+  "team_label": "specialist",
+  "dashboard_tagline": "Manage roofing leads and customer intakes",
+
+  "languages": [
+    { "code": "en", "name": "English", "digit": "1", "stt_locale": "en-US", "tts_locale": "en-US" },
+    { "code": "fa", "name": "Persian", "digit": "2", "stt_locale": "fa-IR", "tts_locale": "fa-IR" },
+    { "code": "fr", "name": "French", "digit": "3", "stt_locale": "fr-FR", "tts_locale": "fr-FR" },
+    { "code": "zh", "name": "Mandarin", "digit": "4", "stt_locale": "zh-CN", "tts_locale": "zh-CN" },
+    { "code": "hi", "name": "Hindi", "digit": "5", "stt_locale": "hi-IN", "tts_locale": "hi-IN" }
+  ],
+
+  "fields": [
+    { "key": "name", "label": "first name", "next_field_description": "name" },
+    { "key": "postal_code", "label": "postal code", "example": "V6B 1A1", "next_field_description": "postal code", "transform": "uppercase" },
+    { "key": "unit_number", "label": "unit or house number", "example": "313 or 9399", "next_field_description": "unit or house number" },
+    { "key": "issue", "label": "roofing issue description", "next_field_description": "issue" },
+    { "key": "urgency", "label": "urgency level", "next_field_description": "urgency", "extract": "urgency" },
+    { "key": "visit_time", "label": "preferred visit time", "next_field_description": "visit time" }
+  ],
+
+  "urgency_levels": [
+    { "label": "Immediate", "keywords": ["urgent", "immediate", "emergency", "asap", "right now", "today", "critical"] },
+    { "label": "This week", "keywords": ["this week", "soon", "quickly", "week"] },
+    { "label": "Next few weeks", "keywords": ["next week", "next few weeks", "couple weeks", "few weeks"] },
+    { "label": "Planning ahead", "keywords": ["planning", "whenever", "no rush"] }
+  ]
+}

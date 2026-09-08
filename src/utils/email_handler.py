@@ -8,6 +8,7 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from dotenv import load_dotenv
 from src.utils.logging import get_logger
+from src.utils.config_loader import format_prompt
 
 load_dotenv()
 logger = get_logger(__name__)
@@ -28,14 +29,21 @@ def send_intake_alert(customer_info: dict, intake_info: dict) -> bool:
         # Build email content
         urgency_emoji = "⚠️" if intake_info.get('urgency') == 'Immediate' else "📋"
         intake_type = intake_info.get('intake_type', 'unknown')
-        
-        subject = f"{urgency_emoji} New Roofing Lead: {customer_info.get('name', 'Unknown')} - {intake_info.get('urgency', 'Normal')}"
-        
+
+        subject = format_prompt(
+            'email_subject_template',
+            urgency_emoji=urgency_emoji,
+            name=customer_info.get('name', 'Unknown'),
+            urgency=intake_info.get('urgency', 'Normal'),
+        )
+        email_heading = format_prompt('email_heading')
+        issue_section_heading = format_prompt('email_issue_section_heading')
+
         html_body = f"""
         <html>
             <body style="font-family: Arial, sans-serif; color: #333;">
-                <h2 style="color: #667eea;">🏠 New Roofing Lead</h2>
-                
+                <h2 style="color: #667eea;">{email_heading}</h2>
+
                 <h3>Customer Information</h3>
                 <table style="border-collapse: collapse; width: 100%;">
                     <tr style="background: #f5f5f5;">
@@ -56,7 +64,7 @@ def send_intake_alert(customer_info: dict, intake_info: dict) -> bool:
                     </tr>
                 </table>
                 
-                <h3>Issue Details</h3>
+                <h3>{issue_section_heading}</h3>
                 <table style="border-collapse: collapse; width: 100%;">
                     <tr style="background: #f5f5f5;">
                         <td style="padding: 10px; border: 1px solid #ddd;"><b>Issue</b></td>

@@ -1,7 +1,8 @@
 """
-RoofBot Flask Application - Phase 4
-Text intake + Photo analysis + Multilingual Voice IVR + Dashboard.
+Flask application: text intake + photo analysis + multilingual voice IVR + dashboard.
 Database: SQLite with backward JSON compatibility.
+Industry-specific content (company name, prompts, terminology) lives in
+config/ - see CUSTOMIZE.md to retarget this app at a new industry.
 """
 
 import os
@@ -38,6 +39,7 @@ from src.handlers.photo_handler import (
 )
 from src.handlers.voice_handler_v2 import (
     get_language_menu,
+    get_language_map,
     get_voice_greeting,
     get_next_voice_question,
     transcribe_voice_recording,
@@ -51,6 +53,12 @@ from src.utils.state_manager import (
     update_conversation_history,
     get_collected_data,
     update_collected_data,
+)
+from src.utils.config_loader import (
+    get_industry_config,
+    get_field_keys,
+    get_field,
+    format_prompt,
 )
 from anthropic import Anthropic
 
@@ -72,13 +80,20 @@ if not all([TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_PHONE_NUMBER]):
 
 twilio_client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
 anthropic_client = Anthropic()
-logger.info(f"RoofBot Phase 4 initialized with {TWILIO_PHONE_NUMBER}")
+
+INDUSTRY = get_industry_config()
+BOT_NAME = INDUSTRY['bot_name']
+logger.info(f"{BOT_NAME} initialized with {TWILIO_PHONE_NUMBER}")
+
+
+def empty_collected_data() -> dict:
+    """A fresh collected_data dict with every configured field set to None."""
+    return {key: None for key in get_field_keys()}
 
 
 def is_intake_complete(collected_data: dict) -> bool:
     """Check if all required fields are collected."""
-    required = ['name', 'postal_code', 'unit_number', 'issue', 'urgency', 'visit_time']
-    return all(collected_data.get(field) for field in required)
+    return all(collected_data.get(field) for field in get_field_keys())
 
 
 def get_caller_language(caller: str) -> str:
@@ -114,21 +129,21 @@ def handle_incoming_call():
     
     try:
         response = VoiceResponse()
-        response.say("Hello! Welcome to Roofing Company. Press 1 to speak with our AI assistant about your roofing issue, or press 2 to leave a voicemail.", voice='alice')
-        
+        response.say(format_prompt('voice_call_intro'), voice='alice')
+
         gather = response.gather(
             num_digits=1,
             action='/voice-menu',
             method='POST',
             timeout=5
         )
-        
+
         return str(response)
-    
+
     except Exception as e:
         logger.error(f"Voice call error: {e}", exc_info=True)
         response = VoiceResponse()
-        response.say("Sorry, something went wrong. Please try again later.")
+        response.say(format_prompt('generic_error'))
         return str(response)
 
 
@@ -152,8 +167,12 @@ def handle_voice_menu():
                 logger.info(f"Repeat customer detected: {caller}")
                 # Offer update option
                 set_caller_language(caller, 'en')  # Set to English for repeat customer
-                last_issue = customer_info['intake']['issue'] if customer_info['intake'] else "a roofing issue"
-                greeting = f"Hi {customer_info['customer']['name']}! We have your information on file. Your last issue was {last_issue}. Press 1 to update your information, or press 2 to continue with the same details."
+                last_issue = customer_info['intake']['issue'] if customer_info['intake'] else INDUSTRY['default_issue_description']
+                greeting = format_prompt(
+                    'repeat_customer_menu',
+                    name=customer_info['customer']['name'],
+                    last_issue=last_issue,
+                )
                 response.say(greeting, voice='alice')
                 response.gather(
                     num_digits=1,
@@ -174,23 +193,23 @@ def handle_voice_menu():
         
         elif digits == '2':
             logger.info(f"Recording voicemail from {caller}")
-            response.say("Please leave a message after the beep.", voice='alice')
+            response.say(format_prompt('voicemail_record_prompt'), voice='alice')
             response.record(
                 action='/voice-voicemail',
                 method='POST',
                 max_length=60
             )
-        
+
         else:
-            response.say("Invalid selection. Please try again.")
+            response.say(format_prompt('invalid_selection'))
             response.redirect('/voice')
-        
+
         return str(response)
-    
+
     except Exception as e:
         logger.error(f"Menu error: {e}", exc_info=True)
         response = VoiceResponse()
-        response.say("Sorry, something went wrong.")
+        response.say(format_prompt('generic_error'))
         return str(response)
 
 
@@ -209,24 +228,24 @@ def handle_repeat_customer():
         if digits == '1':
             # Update information
             logger.info(f"Repeat customer wants to update: {caller}")
-            response.say("Okay, let's update your information. What's your first name?", voice='alice')
+            response.say(format_prompt('repeat_customer_update_start'), voice='alice')
             response.redirect('/voice-question')
-        
+
         elif digits == '2':
             # Continue with same details - skip intake, just confirm
             logger.info(f"Repeat customer proceeding with existing data: {caller}")
-            response.say("Perfect! We'll process your request with your existing information. A specialist will call you within the next hour. Thank you!", voice='alice')
+            response.say(format_prompt('repeat_customer_continue'), voice='alice')
             response.hangup()
-        
+
         else:
-            response.say("Invalid selection. Please try again.")
+            response.say(format_prompt('invalid_selection'))
             response.redirect('/voice-menu')
-        
+
         return str(response)
-    
+
     except Exception as e:
         logger.error(f"Repeat customer error: {e}", exc_info=True)
-        response.say("Sorry, something went wrong.")
+        response.say(format_prompt('generic_error'))
         return str(response)
 
 
@@ -240,36 +259,28 @@ def handle_language_selection():
     logger.info(f"[VOICE] Language selection from {caller}: {digits}")
     
     response = VoiceResponse()
-    
-    language_map = {
-        '1': 'en',
-        '2': 'fa',
-        '3': 'fr',
-        '4': 'zh',
-        '5': 'hi'
-    }
-    
-    language_code = language_map.get(digits, 'en')
-    
+
+    language_code = get_language_map().get(digits, 'en')
+
     try:
         set_caller_language(caller, language_code)
-        
+
         # Clear old state
         state_file = f"client_states/{caller}.json"
         if os.path.exists(state_file):
             os.remove(state_file)
             logger.info(f"Cleared old state for {caller}")
-        
-        greeting = "Hi! I'm here to help with your roofing issue. What's your first name?"
+
+        greeting = get_voice_greeting(language_code)
         logger.info(f"SPEAKING GREETING TO {caller}: {greeting}")
         response.say(greeting, voice='alice')
         response.redirect('/voice-question')
-        
+
         return str(response)
-    
+
     except Exception as e:
         logger.error(f"Language selection error: {e}", exc_info=True)
-        response.say("Sorry, something went wrong.")
+        response.say(format_prompt('generic_error'))
         return str(response)
 
 
@@ -286,26 +297,19 @@ def handle_voice_question():
     
     try:
         conversation_history = get_conversation_history(caller)
-        collected_data = {
-        'name': None,
-        'postal_code': None,
-        'unit_number': None,
-        'issue': None,
-        'urgency': None,
-        'visit_time': None
-    }
-        
+        collected_data = empty_collected_data()
+
         try:
             existing = get_collected_data(caller)
             collected_data.update(existing)
         except:
             pass
-        
+
         question = get_next_voice_question(conversation_history, "", collected_data, language_code)
-        
+
         updated_history = get_conversation_history(caller)
         update_conversation_history(caller, updated_history)
-        
+
         response.say(question, voice='alice')
         response.record(
             action='/voice-record',
@@ -313,12 +317,12 @@ def handle_voice_question():
             max_length=20,
             finish_on_key='#'
         )
-        
+
         return str(response)
-    
+
     except Exception as e:
         logger.error(f"Voice question error: {e}", exc_info=True)
-        response.say("Sorry, something went wrong. Please hang up and try again.")
+        response.say(format_prompt('generic_error_hangup'))
         response.hangup()
         return str(response)
 
@@ -338,31 +342,24 @@ def handle_voice_record():
     try:
         if not recording_url:
             logger.warning(f"No recording URL for {caller}")
-            response.say("Sorry, I didn't catch that. Please try again.", voice='alice')
+            response.say(format_prompt('no_recording_retry'), voice='alice')
             response.redirect('/voice-question')
             return str(response)
-        
+
         stt_language_code, _ = get_language_codes(language_code)
         transcript = transcribe_voice_recording(recording_url, stt_language_code)
-        
+
         if not transcript or len(transcript.strip()) == 0:
             logger.warning(f"Empty transcription for {caller}")
-            response.say("Sorry, I couldn't understand that. Please try again.", voice='alice')
+            response.say(format_prompt('no_transcription_retry'), voice='alice')
             response.redirect('/voice-question')
             return str(response)
-        
+
         logger.info(f"Transcribed ({language_code}): {transcript}")
-        
+
         # Load state
         conversation_history = get_conversation_history(caller)
-        collected_data = {
-            'name': None,
-            'postal_code': None,
-            'unit_number': None,
-            'issue': None,
-            'urgency': None,
-            'visit_time': None
-        }
+        collected_data = empty_collected_data()
 
         try:
             existing = get_collected_data(caller)
@@ -373,25 +370,22 @@ def handle_voice_record():
 
         logger.info(f"CURRENT collected_data: {collected_data}")  # ADD THIS
 
-        # Extract data
-        if not collected_data['name']:
-            collected_data['name'] = transcript
-            logger.info(f"SET name to: {transcript}")
-        elif not collected_data['postal_code']:
-            collected_data['postal_code'] = transcript.upper()
-            logger.info(f"SET postal_code to: {transcript}")
-        elif not collected_data['unit_number']:
-            collected_data['unit_number'] = transcript
-            logger.info(f"SET unit_number to: {transcript}")
-        elif not collected_data['issue']:
-            collected_data['issue'] = transcript
-            logger.info(f"SET issue to: {transcript}")
-        elif not collected_data['urgency']:
-            collected_data['urgency'] = extract_voice_field(transcript, 'urgency')
-            logger.info(f"SET urgency to: {collected_data['urgency']}")
-        elif not collected_data['visit_time']:
-            collected_data['visit_time'] = transcript
-            logger.info(f"SET visit_time to: {transcript}")
+        # Extract data - fills the first empty field, in the order config/industry.json defines
+        for key in get_field_keys():
+            if collected_data.get(key):
+                continue
+
+            field = get_field(key)
+            if field.get('extract') == 'urgency':
+                value = extract_voice_field(transcript, 'urgency')
+            elif field.get('transform') == 'uppercase':
+                value = transcript.upper()
+            else:
+                value = transcript
+
+            collected_data[key] = value
+            logger.info(f"SET {key} to: {value}")
+            break
 
         # Save collected data
         for key, value in collected_data.items():
@@ -428,16 +422,16 @@ def handle_voice_record():
             })
             
             # Generate summary via Claude
-            summary_prompt = f"""Translate this roofing intake information to clear English and create a brief summary:
+            summary_prompt = format_prompt(
+                'voice_summary_prompt',
+                name=collected_data.get('name'),
+                postal_code=collected_data.get('postal_code'),
+                unit_number=collected_data.get('unit_number'),
+                issue=collected_data.get('issue'),
+                urgency=collected_data.get('urgency'),
+                visit_time=collected_data.get('visit_time'),
+            )
 
-Name: {collected_data.get('name')}
-Address: {collected_data.get('address')}
-Issue: {collected_data.get('issue')}
-Urgency: {collected_data.get('urgency')}
-Visit Time: {collected_data.get('visit_time')}
-
-Respond with ONLY a brief 2-3 sentence summary in English, suitable for text-to-speech."""
-            
             try:
                 translation = anthropic_client.messages.create(
                     model='claude-opus-4-6',
@@ -446,7 +440,7 @@ Respond with ONLY a brief 2-3 sentence summary in English, suitable for text-to-
                 )
                 summary = translation.content[0].text
             except:
-                summary = "Thank you for providing all the information. A specialist will call you within the next hour. Goodbye!"
+                summary = format_prompt('voice_summary_fallback')
             
             logger.info(f"SUMMARY FOR {caller}: {summary}")
             response.say(summary, voice='alice')
@@ -472,7 +466,7 @@ Respond with ONLY a brief 2-3 sentence summary in English, suitable for text-to-
     
     except Exception as e:
         logger.error(f"Recording handler error: {e}", exc_info=True)
-        response.say("Sorry, something went wrong. Please hang up and try again.")
+        response.say(format_prompt('generic_error_hangup'))
         response.hangup()
         return str(response)
 
@@ -480,14 +474,14 @@ Respond with ONLY a brief 2-3 sentence summary in English, suitable for text-to-
 @app.route('/voice-voicemail', methods=['POST'])
 def handle_voice_voicemail():
     """Handle voicemail recording - auto-process."""
-    
+
     caller = request.form.get('From')
     recording_url = request.form.get('RecordingUrl')
-    
+
     logger.info(f"[VOICEMAIL] Received from {caller}: {recording_url}")
-    
+
     response = VoiceResponse()
-    response.say("Thank you for your message. We'll get back to you soon.", voice='alice')
+    response.say(format_prompt('voicemail_ack'), voice='alice')
     response.hangup()
     
     # Auto-process voicemail in background
@@ -549,21 +543,14 @@ def handle_webhook():
     
     try:
         conversation_history = get_conversation_history(sender)
-        collected_data = {
-                    'name': None,
-                    'postal_code': None,
-                    'unit_number': None,
-                    'issue': None,
-                    'urgency': None,
-                    'visit_time': None
-        }
-        
+        collected_data = empty_collected_data()
+
         try:
             existing = get_collected_data(sender)
             collected_data.update(existing)
         except:
             pass
-        
+
         # Welcome new clients
         if len(conversation_history) == 0:
             logger.info(f"New SMS client: {sender}")
@@ -590,51 +577,43 @@ def handle_webhook():
                     if analysis_result['success']:
                         response = format_photo_analysis(analysis_result)
                         send_reply(sender, response, channel)
-                        
+
                         # Save to database
                         save_photo(customer_id, media_url, analysis_result['analysis'])
                         logger.info(f"✓ Analyzed photo {i+1} for {sender}")
                     else:
                         send_reply(sender, "Sorry, I couldn't analyze that photo. Try another one.", channel)
-                
+
                 except Exception as e:
                     logger.error(f"Photo {i+1} error: {str(e)}", exc_info=True)
                     send_reply(sender, "Error processing photo. Please try again.", channel)
-            
+
             return 'ok', 200
-        
+
         # Handle text
         if message_body:
             if is_intake_complete(collected_data):
-                send_reply(sender, "Thanks! We'll be in touch soon. Feel free to send photos of any roof issues.", channel)
+                send_reply(sender, format_prompt('intake_already_complete'), channel)
                 return 'ok', 200
-            
-            # Extract data
-            if not collected_data['name']:
-                collected_data['name'] = message_body
-            elif not collected_data['address']:
-                collected_data['address'] = message_body
-            elif not collected_data['issue']:
-                collected_data['issue'] = message_body
-            elif not collected_data['urgency']:
-                collected_data['urgency'] = message_body
-            elif not collected_data['visit_time']:
-                collected_data['visit_time'] = message_body
-            
+
+            # Extract data - fills the first empty field, in the order config/industry.json defines
+            for key in get_field_keys():
+                if not collected_data.get(key):
+                    collected_data[key] = message_body
+                    break
+
             try:
                 response_text = get_next_question(conversation_history, message_body, collected_data)
                 updated_history = get_conversation_history(sender)
                 update_conversation_history(sender, updated_history)
-                
+
                 for key, value in collected_data.items():
                     if value:
                         update_collected_data(sender, key, value)
-                
+
                 if is_intake_complete(collected_data):
                     # Save to database
                     customer_id = get_or_create_customer(sender, collected_data['name'])
-                    # Note: save_intake doesn't have postal_code/unit_number yet
-                    # We'll update the function signature
                     intake_id = save_intake(
                         customer_id,
                         collected_data['issue'],
@@ -642,14 +621,21 @@ def handle_webhook():
                         collected_data['visit_time'],
                         postal_code=collected_data['postal_code'],
                         unit_number=collected_data['unit_number'],
-                        intake_type='voice'
+                        intake_type=channel
                     )
-                    
-                    response_text = f"Perfect! Here's your intake:\nName: {collected_data['name']}\nAddress: {collected_data['address']}\nIssue: {collected_data['issue']}\nUrgency: {collected_data['urgency']}\nVisit: {collected_data['visit_time']}\n\nA team member will contact you shortly!"
-                
+
+                    response_text = format_prompt(
+                        'intake_complete_sms_summary',
+                        name=collected_data['name'],
+                        address=f"{collected_data['postal_code']} #{collected_data['unit_number']}",
+                        issue=collected_data['issue'],
+                        urgency=collected_data['urgency'],
+                        visit_time=collected_data['visit_time'],
+                    )
+
                 send_reply(sender, response_text, channel)
                 logger.info(f"Sent response to {sender}")
-            
+
             except Exception as e:
                 logger.error(f"Claude error: {str(e)}", exc_info=True)
                 send_reply(sender, "Sorry, I hit a snag. Can you try again?", channel)
@@ -683,22 +669,28 @@ def dashboard():
     """Main dashboard view."""
     intakes = get_all_intakes(limit=100)
     stats = get_stats()
-    
+
     logger.info(f"Dashboard accessed - {len(intakes)} intakes")
-    
-    return render_template('dashboard.html', intakes=intakes, stats=stats)
+
+    return render_template(
+        'dashboard.html',
+        intakes=intakes,
+        stats=stats,
+        bot_name=BOT_NAME,
+        dashboard_tagline=INDUSTRY.get('dashboard_tagline', ''),
+    )
 
 
 @app.route('/dashboard/intake/<int:intake_id>', methods=['GET'])
 def view_intake_detail(intake_id):
     """View detailed intake information."""
     intake = get_intake_by_id(intake_id)
-    
+
     if not intake:
         return jsonify({'error': 'Intake not found'}), 404
-    
+
     logger.info(f"Viewing intake {intake_id}")
-    return render_template('intake_detail.html', intake=intake)
+    return render_template('intake_detail.html', intake=intake, bot_name=BOT_NAME)
 
 
 @app.route('/api/intake/<int:intake_id>/status', methods=['POST'])
@@ -753,7 +745,7 @@ def server_error(error):
 
 if __name__ == '__main__':
     logger.info("="*60)
-    logger.info("Starting RoofBot Phase 4")
+    logger.info(f"Starting {BOT_NAME}")
     logger.info("Dashboard + Database + Multilingual Voice IVR")
     logger.info("="*60)
     logger.info(f"Twilio: {TWILIO_PHONE_NUMBER}")

@@ -2,6 +2,8 @@
 
 AI-powered intake and triage system for roofing contractors. Automates client intake via SMS, WhatsApp, and voice.
 
+This is a reusable template: all industry-specific content (company name, prompts, terminology, photo-analysis focus) lives in `config/`. See [CUSTOMIZE.md](CUSTOMIZE.md) to retarget it for a different industry (HVACBot, PlumbBot, etc.).
+
 ## Quick Start
 
 ### Prerequisites

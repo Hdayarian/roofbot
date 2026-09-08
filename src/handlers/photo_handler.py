@@ -1,6 +1,8 @@
 """
 Photo analysis handler.
 Downloads photos from Twilio and analyzes them with Claude vision.
+The analysis prompt and keyword extraction come from
+config/photo_analysis.json - see CUSTOMIZE.md.
 """
 
 import os
@@ -9,6 +11,7 @@ import requests
 from dotenv import load_dotenv
 from anthropic import Anthropic
 from src.utils.logging import get_logger
+from src.utils.config_loader import get_photo_analysis_config
 
 load_dotenv()
 logger = get_logger(__name__)
@@ -22,15 +25,15 @@ TWILIO_AUTH_TOKEN = os.getenv('TWILIO_AUTH_TOKEN')
 def download_photo(media_url: str) -> bytes:
     """
     Download photo from Twilio media URL.
-    
+
     Args:
         media_url: URL provided by Twilio webhook
-    
+
     Returns:
         Photo bytes
     """
     logger.debug(f"Downloading photo from {media_url}")
-    
+
     try:
         # Twilio URLs require authentication
         response = requests.get(
@@ -38,10 +41,10 @@ def download_photo(media_url: str) -> bytes:
             auth=(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
         )
         response.raise_for_status()
-        
+
         logger.debug(f"Downloaded {len(response.content)} bytes")
         return response.content
-        
+
     except Exception as e:
         logger.error(f"Failed to download photo: {e}")
         raise
@@ -50,10 +53,10 @@ def download_photo(media_url: str) -> bytes:
 def get_media_type(content_type: str) -> str:
     """
     Convert content-type to Claude vision media type.
-    
+
     Args:
         content_type: Content-Type from Twilio (e.g., 'image/jpeg')
-    
+
     Returns:
         Media type for Claude ('image/jpeg', 'image/png', etc.)
     """
@@ -65,28 +68,30 @@ def get_media_type(content_type: str) -> str:
         'image/webp': 'image/webp',
         'image/gif': 'image/gif',
     }
-    
+
     # Default to jpeg if unknown
     return type_map.get(content_type, 'image/jpeg')
 
 
 def analyze_roof_photo(image_data: bytes, media_type: str) -> dict:
     """
-    Analyze a roof photo using Claude vision.
-    
+    Analyze a photo using Claude vision, per config/photo_analysis.json.
+
     Args:
         image_data: Photo bytes
         media_type: Image media type (e.g., 'image/jpeg')
-    
+
     Returns:
         dict with keys: analysis, visible_issues, urgency, recommendations
     """
-    
+
+    config = get_photo_analysis_config()
+
     # Convert to base64
     image_base64 = base64.standard_b64encode(image_data).decode('utf-8')
-    
+
     logger.debug(f"Analyzing photo ({len(image_data)} bytes, type: {media_type})")
-    
+
     try:
         # Call Claude with vision
         response = client.messages.create(
@@ -106,26 +111,17 @@ def analyze_roof_photo(image_data: bytes, media_type: str) -> dict:
                         },
                         {
                             'type': 'text',
-                            'text': """Analyze this roof photo BRIEFLY. 
-
-Be concise - max 200 words.
-
-Format:
-ISSUES: [damage seen]
-URGENCY: [immediate/soon/can wait]
-ACTION: [what to do]
-
-Keep it SHORT for text message."""
+                            'text': config['analysis_prompt'].format(subject_noun=config['subject_noun'])
                         }
                     ]
                 }
             ]
         )
-        
+
         analysis_text = response.content[0].text
         logger.info(f"Photo analysis complete")
         logger.debug(f"Analysis: {analysis_text[:200]}")
-        
+
         return {
             'success': True,
             'analysis': analysis_text,
@@ -133,7 +129,7 @@ Keep it SHORT for text message."""
             'urgency': extract_urgency(analysis_text),
             'recommendations': extract_recommendations(analysis_text)
         }
-        
+
     except Exception as e:
         logger.error(f"Photo analysis failed: {e}", exc_info=True)
         return {
@@ -147,38 +143,35 @@ Keep it SHORT for text message."""
 
 
 def extract_issues(analysis: str) -> list:
-    """Extract visible issues from analysis."""
-    issues = []
-    if 'leak' in analysis.lower():
-        issues.append('Leak')
-    if 'missing' in analysis.lower() or 'shingle' in analysis.lower():
-        issues.append('Missing shingles')
-    if 'damage' in analysis.lower() or 'crack' in analysis.lower():
-        issues.append('Damage/cracks')
-    if 'wear' in analysis.lower() or 'aged' in analysis.lower():
-        issues.append('Wear/age')
-    if 'moss' in analysis.lower() or 'algae' in analysis.lower():
-        issues.append('Moss/algae growth')
-    if 'flashing' in analysis.lower():
-        issues.append('Flashing issues')
-    
-    return issues if issues else ['General wear visible']
+    """Extract visible issues from analysis using configured keywords."""
+    config = get_photo_analysis_config()
+    analysis_lower = analysis.lower()
+
+    issues = [
+        entry['label']
+        for entry in config['issue_keywords']
+        if any(keyword in analysis_lower for keyword in entry['keywords'])
+    ]
+
+    return issues if issues else [config['default_issue_label']]
 
 
 def extract_urgency(analysis: str) -> str:
-    """Extract urgency level from analysis."""
+    """Extract urgency level from analysis using configured keywords."""
+    config = get_photo_analysis_config()
     analysis_lower = analysis.lower()
-    
-    if any(word in analysis_lower for word in ['immediate', 'urgent', 'emergency', 'asap', 'right now', 'critical']):
-        return 'Immediate'
-    elif any(word in analysis_lower for word in ['soon', 'this week', 'important', 'should', 'recommend']):
-        return 'Soon'
-    else:
-        return 'Can wait'
+
+    for entry in config['urgency_keywords']:
+        if any(keyword in analysis_lower for keyword in entry['keywords']):
+            return entry['label']
+
+    return config['default_urgency_label']
 
 
 def extract_recommendations(analysis: str) -> str:
     """Extract recommendations from analysis."""
+    config = get_photo_analysis_config()
+
     if 'RECOMMENDATIONS:' in analysis:
         return analysis.split('RECOMMENDATIONS:')[1].strip()
     elif 'recommendation' in analysis.lower():
@@ -186,28 +179,29 @@ def extract_recommendations(analysis: str) -> str:
         for line in analysis.split('\n'):
             if 'recommendation' in line.lower():
                 return line.replace('RECOMMENDATIONS:', '').replace('Recommendations:', '').strip()
-    
-    return "Professional inspection recommended"
+
+    return config['default_recommendation']
 
 
 def format_photo_analysis(analysis_dict: dict) -> str:
     """
     Format analysis for SMS (plain text, no markdown).
     """
-    
+    config = get_photo_analysis_config()
+
     if not analysis_dict['success']:
-        return "Couldn't analyze photo. Try again."
-    
+        return config['no_analysis_message']
+
     analysis = analysis_dict['analysis']
-    
+
     # Remove markdown formatting (**)
     analysis = analysis.replace('**', '')
-    
+
     # Keep SHORT for SMS (under 160 chars = 1 message)
     if len(analysis) > 150:
         analysis = analysis[:150]
-    
-    return f"Roof analysis:\n{analysis}"
+
+    return f"{config['analysis_reply_prefix']}\n{analysis}"
 
 
 if __name__ == '__main__':
